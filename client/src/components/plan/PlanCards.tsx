@@ -53,7 +53,7 @@ export function SubscribeButton({
 
 export function PriceTiers({ onDone }: { onDone?: () => void }) {
   return (
-    <div className="grid gap-3 sm:grid-cols-2">
+    <div className="flex flex-col gap-3 sm:flex-row sm:items-stretch">
       <div className="tech-card flex flex-col p-4" data-testid="tier-mensual">
         <div className="text-sm font-medium text-[var(--micaa-muted)]">Mensual</div>
         <div className="mt-1 flex items-baseline gap-1">

@@ -32,7 +32,7 @@ export function PaywallModal() {
   }, []);
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent className="max-h-[92vh] w-[calc(100vw-1.5rem)] max-w-lg overflow-y-auto rounded-2xl bg-[var(--micaa-bg)] p-5" data-testid="modal-paywall">
+      <DialogContent className="flex flex-col max-h-[92vh] w-[calc(100vw-1.5rem)] max-w-lg overflow-y-auto rounded-2xl bg-[var(--micaa-bg)] p-5" data-testid="modal-paywall">
         <div className="flex flex-col gap-3">
         <div className="flex items-center gap-2 text-[var(--micaa-accent)]">
           <Lock className="h-4 w-4" />
