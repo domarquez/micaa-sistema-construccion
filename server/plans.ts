@@ -191,7 +191,7 @@ export function registerPlanRoutes(app: any, requireAuth: Mw, requireAdmin: Mw) 
           )
           .limit(limit);
       } else {
-        const ids = latest.slice(0, plan.isPro ? limit : Math.min(limit, FREE_LATEST_LIMIT)).map((r) => r.id);
+        const ids = latest.slice(0, limit).map((r) => r.id); // Gratis: los primeros FREE_LATEST_LIMIT abiertos, el resto con candado
         rows = ids.length
           ? await db.select().from(materials).where(sql`${materials.id} IN (${sql.join(ids.map((i) => sql`${i}`), sql`, `)})`)
           : [];
