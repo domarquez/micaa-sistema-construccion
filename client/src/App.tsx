@@ -49,6 +49,11 @@ import AccountSettings from "@/pages/account-settings";
 import NotFound from "@/pages/not-found";
 import AnunciarPage from "@/pages/anunciar";
 import ContactoPage from "@/pages/contacto";
+import PlanesPage from "@/pages/planes";
+import AdminPlanes from "@/pages/admin-planes";
+import { PaywallModal } from "@/components/plan/PaywallModal";
+import { RenewalBanner } from "@/components/plan/RenewalBanner";
+import { ProGate } from "@/components/plan/ProGate";
 import { MicaaWhatsAppFab } from "@/components/MicaaWhatsAppFab";
 import { PWAInstallPrompt } from "@/components/pwa-install-prompt";
 import { AnalyticsProvider, setAnalyticsUser } from "@/lib/analytics";
@@ -106,6 +111,7 @@ function usePriceSurface(path: string) {
     path === "/empresas" ||
     path === "/anunciar" ||
     path === "/contacto" ||
+    path === "/planes" ||
     path === "/account-settings"
   );
 }
@@ -117,12 +123,13 @@ function PriceRoutes() {
       <Route path="/proyectos" component={ProjectsRoute} />
       <Route path="/plantillas">
         <div className="mx-auto max-w-5xl px-4 py-6">
-          <DisclosureGate feature="templates"><ProjectTemplates /></DisclosureGate>
+          <DisclosureGate feature="templates"><ProGate><ProjectTemplates /></ProGate></DisclosureGate>
         </div>
       </Route>
       <Route path="/proyecto-nuevo">
-        <DisclosureGate feature="projects"><NewBlankProjectPage /></DisclosureGate>
+        <DisclosureGate feature="projects"><ProGate><NewBlankProjectPage /></ProGate></DisclosureGate>
       </Route>
+      <Route path="/planes" component={PlanesPage} />
       <Route path="/materiales" component={MaterialesPage} />
       <Route path="/materiales/:id" component={MaterialDetail} />
       <Route path="/lista" component={ListaPage} />
@@ -143,6 +150,7 @@ function GuestLayout() {
   return (
     <div className="min-h-screen bg-[var(--micaa-bg)] text-[var(--micaa-fg)]">
       <GuestHeader />
+      <RenewalBanner />
       <main>
         <PriceRoutes />
       </main>
@@ -159,6 +167,7 @@ function AuthenticatedLayout() {
         <AppSidebar />
         <div className="flex min-w-0 flex-1 flex-col">
           <AppHeader />
+          <RenewalBanner />
           <main className="flex-1 overflow-auto p-4 md:p-6">
             <DisclosureGate feature={featureForPath(location)}>
             <Switch>
@@ -177,8 +186,10 @@ function AuthenticatedLayout() {
               <Route path="/labor" component={Labor} />
               <Route path="/budgets" component={Budgets} />
               <Route path="/budgets/new" component={Budgets} />
-              <Route path="/plantillas" component={ProjectTemplates} />
-              <Route path="/proyecto-nuevo" component={NewBlankProjectPage} />
+              <Route path="/plantillas"><ProGate><ProjectTemplates /></ProGate></Route>
+              <Route path="/proyecto-nuevo"><ProGate><NewBlankProjectPage /></ProGate></Route>
+              <Route path="/planes" component={PlanesPage} />
+              <Route path="/admin/planes" component={withAdminGate(AdminPlanes)} />
               <Route path="/budgets/:id" component={BudgetDetails} />
               <Route path="/price-settings" component={PriceSettings} />
               <Route path="/apu-import" component={APUImport} />
@@ -274,6 +285,7 @@ function App() {
           <Router />
           <Toaster />
           <MicaaWhatsAppFab />
+          <PaywallModal />
           <PWAInstallPrompt />
         </AnalyticsProvider>
       </TooltipProvider>

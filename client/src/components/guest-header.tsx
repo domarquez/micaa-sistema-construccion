@@ -13,6 +13,7 @@ const baseLinks = [
   { href: "/materiales", label: "Materiales" },
   { href: "/lista", label: "Mi lista" },
 ];
+const planLink = { href: "/planes", label: "Planes" };
 const publishLink = { href: "/publicar-precio", label: "Publicar precio" };
 
 export function GuestHeader() {
@@ -59,7 +60,7 @@ export function GuestHeader() {
   const isActive = (href: string) => location === href || (href !== "/" && location.startsWith(href));
   const label = (l: { href: string; label: string }) => `${l.label}${l.href === "/lista" && count > 0 ? ` (${count})` : ""}`;
   // Progresivo: "Publicar precio" sólo con sesión iniciada.
-  const withPublish = isAuthenticated ? [...baseLinks, publishLink] : baseLinks;
+  const withPublish = isAuthenticated ? [...baseLinks, publishLink, planLink] : [...baseLinks, planLink];
   const links = member ? [...withPublish.slice(0, 1), { href: "/proyectos", label: "Proyectos" }, ...withPublish.slice(1)] : withPublish;
 
   const citySelect = (cls: string) => (
