@@ -5,6 +5,8 @@
 import type { Express, Request, Response } from "express";
 import { sql } from "drizzle-orm";
 import { db } from "./db";
+import { optionalUser, freeMaterialIds } from "./plans";
+import { computePlan } from "../shared/plan";
 
 export const HIDDEN_STATUSES = ["no_contactar", "wa_inexistente"];
 
@@ -145,7 +147,9 @@ async function materialSuppliers(req: Request, res: Response) {
         where s.is_active and coalesce(s.contact_status,'') not in ('no_contactar','wa_inexistente')
         order by "featuredActive" desc, x.price asc`),
     );
-    res.json(r);
+    const planUser = await optionalUser(req);
+    const locked = !computePlan(planUser).isPro && !(await freeMaterialIds()).has(id);
+    res.json(r.map((row: any) => locked ? { ...row, price: null, locked: true } : { ...row, locked: false }));
   } catch (e) {
     console.error("Error fetching material suppliers:", e);
     res.status(500).json({ message: "No se pudieron cargar los proveedores" });
