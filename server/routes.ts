@@ -8,6 +8,8 @@ import jwt, { JwtPayload } from 'jsonwebtoken';
 import { storage as dbStorage } from './storage';
 import { getPublicMaterialPrice } from './material-price';
 import { handleWhatsappPriceIngest } from './ingest-whatsapp-price';
+import { registerPlanRoutes, requirePro, requireProOrOwnBudget, optionalUser, freeMaterialIds } from './plans';
+import { computePlan } from '../shared/plan';
 import { getLatestExchangeRate, refreshExchangeRateSafe } from './exchange-rate';
 import { registerSupplierGuideRoutes, setFeatured as setSupplierFeatured } from './supplier-guide';
 import { registerSupplierCompanySelfRoutes } from './supplier-company-self';
@@ -1212,6 +1214,27 @@ export async function registerRoutes(app: any) {
       if (!payload) {
         return res.status(404).json({ message: "Material no encontrado" });
       }
+      // Plan Pro: fuera de los últimos actualizados, Gratis ve el material pero sin precios.
+      const planUser = await optionalUser(req);
+      if (!computePlan(planUser).isPro && !(await freeMaterialIds()).has(id)) {
+        return res.json({
+          materialId: payload.materialId,
+          name: payload.name,
+          unit: payload.unit,
+          category: payload.category,
+          weightKg: null,
+          pricePerKg: null,
+          basePrice: null,
+          baseLabel: "",
+          catalogAgeDays: payload.catalogAgeDays,
+          quotes: [],
+          pRed: null,
+          confidence: "locked",
+          city: (payload as any).city ?? null,
+          cityFactor: null,
+          locked: true,
+        });
+      }
       res.json(payload);
     } catch (error) {
       console.error("Error fetching material price:", error);
@@ -1254,10 +1277,15 @@ export async function registerRoutes(app: any) {
 
       const categories = await db.select().from(materialCategories).orderBy(asc(materialCategories.name));
       
+      const planUser = await optionalUser(req);
+      const freeIds = computePlan(planUser).isPro ? null : await freeMaterialIds();
       const materialsWithCategories = materialsData.map(material => {
         const category = categories.find(c => c.id === material.categoryId);
+        const locked = !!freeIds && !freeIds.has(material.id);
         return {
           ...material,
+          ...(locked ? { price: null, rebasedPrice: null } : {}),
+          locked,
           category: category || { id: 0, name: 'Sin Categoría' }
         };
       });
@@ -2048,6 +2076,7 @@ export async function registerRoutes(app: any) {
         country: userData.country,
         phone: userData.phone ?? null,
         phoneVerified: !!userData.phoneVerified,
+        planInfo: computePlan(userData),
         // JWT nuevo emitido desde la cookie de dispositivo recordado (el cliente lo guarda en localStorage)
         ...(res.locals?.micaaToken ? { token: res.locals.micaaToken } : {}),
       });
@@ -2203,7 +2232,7 @@ export async function registerRoutes(app: any) {
   });
 
   // Crear proyecto
-  app.post("/api/projects", requireAuth, async (req: any, res) => {
+  app.post("/api/projects", requireAuth, requirePro, async (req: any, res) => {
     try {
       console.log("Datos recibidos para crear proyecto:", req.body);
       
@@ -2376,6 +2405,9 @@ export async function registerRoutes(app: any) {
       res.status(500).json({ message: "Error de autenticación" });
     }
   };
+
+  // Plan MICAA Pro (freemium): catálogo con candado, solicitud y activación admin
+  registerPlanRoutes(app, requireAuth as any, requireAdmin);
 
   // CRUD MATERIALES - ADMIN
   app.get("/api/admin/materials", requireAdmin, async (req, res) => {
@@ -3230,7 +3262,7 @@ export async function registerRoutes(app: any) {
     return row.length > 0 ? row[0] : null;
   }
 
-  app.post("/api/budgets", requireAuth, async (req, res) => {
+  app.post("/api/budgets", requireAuth, requireProOrOwnBudget, async (req, res) => {
     try {
       const { projectId, phaseId, total, status } = req.body;
       const userId = (req as any).user.id;

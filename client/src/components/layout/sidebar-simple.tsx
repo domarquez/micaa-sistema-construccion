@@ -128,6 +128,11 @@ const settingsItems = [
 
 const adminItems = [
   {
+    title: "Planes Pro",
+    url: "/admin/planes",
+    icon: DollarSign,
+  },
+  {
     title: "Gestión de Materiales",
     url: "/admin/materials",
     icon: Package,

@@ -19,6 +19,14 @@ export const users = pgTable("users", {
   country: text("country").default("Bolivia"),
   createdAt: timestamp("created_at").defaultNow(),
   lastLogin: timestamp("last_login"),
+  // Plan MICAA Pro (migrations/0014_user_plans.sql, solo aditiva). Ver shared/plan.ts.
+  plan: text("plan"),
+  planPeriod: text("plan_period"),
+  planPaidUntil: timestamp("plan_paid_until", { withTimezone: true }),
+  planActivatedAt: timestamp("plan_activated_at", { withTimezone: true }),
+  planActivatedBy: integer("plan_activated_by"),
+  planRequestedAt: timestamp("plan_requested_at", { withTimezone: true }),
+  planRequestedPeriod: text("plan_requested_period"),
 });
 
 export const phoneVerificationCodes = pgTable("phone_verification_codes", {
@@ -751,6 +759,14 @@ export const insertUserSchema = createInsertSchema(users).omit({
   id: true,
   createdAt: true,
   lastLogin: true,
+  // El plan solo lo cambia un admin (server/plans.ts), nunca el registro ni el perfil.
+  plan: true,
+  planPeriod: true,
+  planPaidUntil: true,
+  planActivatedAt: true,
+  planActivatedBy: true,
+  planRequestedAt: true,
+  planRequestedPeriod: true,
 });
 
 export const insertMaterialCategorySchema = createInsertSchema(materialCategories).omit({

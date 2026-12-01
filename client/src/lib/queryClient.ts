@@ -3,6 +3,9 @@ import { QueryClient, QueryFunction } from "@tanstack/react-query";
 async function throwIfResNotOk(res: Response) {
   if (!res.ok) {
     const text = (await res.text()) || res.statusText;
+    if (res.status === 402 && text.includes("pro_required") && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("micaa-paywall", { detail: { reason: "budgets" } }));
+    }
     throw new Error(`${res.status}: ${text}`);
   }
 }

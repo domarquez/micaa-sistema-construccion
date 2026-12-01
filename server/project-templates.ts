@@ -1,3 +1,4 @@
+import { requirePro } from "./plans";
 /**
  * Plantillas de proyecto predeterminadas.
  *
@@ -170,7 +171,7 @@ export function registerProjectTemplateRoutes(app: any, requireAuth: Mw) {
     }
   });
 
-  app.post("/api/project-templates/:slug/instantiate", requireAuth, async (req: any, res: Response) => {
+  app.post("/api/project-templates/:slug/instantiate", requireAuth, requirePro, async (req: any, res: Response) => {
     try {
       const av = await availability();
       if (!av.tables) return res.status(503).json({ message: "Plantillas no disponibles (migración pendiente)" });

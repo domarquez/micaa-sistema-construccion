@@ -8,6 +8,9 @@ import { useToast } from "@/hooks/use-toast";
 import { ListSkeleton } from "@/components/ui/states";
 import { track } from "@/lib/analytics";
 import { ExpandableText } from "@/components/ui/expandable-text";
+import { Lock } from "lucide-react";
+import { authFetch, openPaywall, usePlan } from "@/lib/plan";
+import { LockedCta } from "@/components/plan/LockedCta";
 
 type Quote = {
   kind: "base" | "person" | "supplier";
@@ -46,6 +49,7 @@ type Payload = {
   confidence: string;
   city?: string | null;
   cityFactor?: number | null;
+  locked?: boolean;
 };
 
 
@@ -134,10 +138,20 @@ type MaterialSupplier = {
 /** Divulgación progresiva: cerrado por defecto, muestra "Ver N proveedores". */
 function MaterialSuppliers({ materialId }: { materialId: string | number }) {
   const [open, setOpen] = useState(false);
+  const plan = usePlan();
   const { data = [] } = useQuery<MaterialSupplier[]>({
     queryKey: [`/api/public/materials/${materialId}/suppliers`],
   });
   if (!data.length) return null;
+  if (!plan.isPro) {
+    return (
+      <div className="mt-6 rounded-xl border border-[var(--micaa-line)] bg-[var(--micaa-bg-elev)] p-3" data-testid="suppliers-locked">
+        <div className="flex items-center gap-2 text-sm font-medium"><Lock className="h-4 w-4" /> {data.length} {data.length === 1 ? "proveedor" : "proveedores"} con precio</div>
+        <p className="mt-1 text-sm text-[var(--micaa-muted)]">Comparar proveedores por ciudad es parte del plan Pro.</p>
+        <div className="mt-2"><LockedCta reason="suppliers" /></div>
+      </div>
+    );
+  }
   return (
     <div className="mt-6">
       <button
@@ -231,9 +245,9 @@ export default function MaterialDetail() {
   }, []);
 
   const { data, isLoading, error } = useQuery<Payload>({
-    queryKey: ["/api/public/material-price", id, city],
+    queryKey: ["/api/public/material-price", id, city, !!localStorage.getItem("auth_token")],
     queryFn: async () => {
-      const res = await fetch(
+      const res = await authFetch(
         `/api/public/material-price/${id}?ciudad=${encodeURIComponent(city)}`,
       );
       if (!res.ok) throw new Error("Material no encontrado");
@@ -317,6 +331,20 @@ export default function MaterialDetail() {
           : ""}
       </p>
 
+      {data.locked && (
+        <div className="tech-card mt-6 p-5 text-center" data-testid="material-locked">
+          <Lock className="mx-auto h-6 w-6 text-[var(--micaa-accent)]" />
+          <h2 className="mt-2 font-display text-lg font-semibold">Base de datos actualizada de materiales</h2>
+          <p className="mx-auto mt-1 max-w-md text-sm text-[var(--micaa-muted)]">
+            El precio de este material es parte de la base completa del plan Pro. Gratis ves los materiales
+            actualizados más recientes.
+          </p>
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-3">
+            <button type="button" className="btn-micaa-primary" onClick={() => openPaywall("material")}>Suscribite a Pro</button>
+            <Link href="/planes" className="text-sm text-[var(--micaa-accent)] underline">Ver planes</Link>
+          </div>
+        </div>
+      )}
       <div className="mt-6 flex flex-col gap-2">
         {quotes.map((q, i) => {
           const fresh = (q.ageDays ?? 999) <= 21 && q.kind !== "base";
@@ -412,13 +440,14 @@ export default function MaterialDetail() {
         })}
       </div>
 
-      <p className="mt-3 text-xs text-[var(--micaa-muted)]">
+      {!data.locked && <p className="mt-3 text-xs text-[var(--micaa-muted)]">
         <strong className="font-medium text-[var(--micaa-fg)]">con IVA</strong>: precio con factura.{" "}
         <strong className="font-medium text-[var(--micaa-fg)]">sin IVA</strong>: estimado sin factura (MICAA Market).
-      </p>
-      {Number.isFinite(id) && id > 0 && <MaterialSuppliers materialId={id} />}
+      </p>}
+      {!data.locked && Number.isFinite(id) && id > 0 && <MaterialSuppliers materialId={id} />}
       </div>
 
+      {!data.locked && (
       <aside className="tech-card mt-6 p-4 lg:sticky lg:top-20 lg:mt-10 lg:self-start">
       <div className="flex items-center gap-3">
         <input
@@ -444,6 +473,7 @@ export default function MaterialDetail() {
         </p>
       )}
       </aside>
+      )}
     </div>
   );
 }

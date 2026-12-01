@@ -7,6 +7,9 @@ import { titleCaseMaterial } from "@/lib/lista";
 import { getCity } from "@/lib/city";
 import { PublicAdSense } from "@/components/ads/AdSenseSlot";
 import { track } from "@/lib/analytics";
+import { Lock } from "lucide-react";
+import { authFetch, openPaywall, updatedLabel } from "@/lib/plan";
+import { LockedCta } from "@/components/plan/LockedCta";
 
 type MaterialRow = {
   id: number;
@@ -16,6 +19,8 @@ type MaterialRow = {
   rebasedPrice?: string | number | null;
   category?: { name: string };
   lastUpdated?: string;
+  updatedAt?: string | null;
+  locked?: boolean;
 };
 
 type CityFactor = {
@@ -84,17 +89,25 @@ export default function MaterialesPage() {
 
   const materialsFactor = useMemo(() => matchFactor(factors, city), [factors, city]);
 
-  const { data: materials = [], isLoading } = useQuery<MaterialRow[]>({
-    queryKey: ["/api/public/materials", { q, limit: 100, city }],
+  const { data: catalog, isLoading } = useQuery<{
+    items: MaterialRow[];
+    isPro: boolean;
+    lockedCount: number;
+    totalMaterials: number;
+    freeLimit: number;
+    latestUpdatedAt: string | null;
+  }>({
+    queryKey: ["/api/catalog/materials", { q, limit: 100, city, auth: !!localStorage.getItem("auth_token") }],
     queryFn: async () => {
       const params = new URLSearchParams();
       if (q.trim()) params.set("q", q.trim());
       params.set("limit", "100");
-      const res = await fetch(`/api/public/materials?${params}`);
+      const res = await authFetch(`/api/catalog/materials?${params}`);
       if (!res.ok) throw new Error("Error al cargar");
       return res.json();
     },
   });
+  const materials = catalog?.items ?? [];
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-8">
@@ -132,7 +145,14 @@ export default function MaterialesPage() {
           <Link
             key={m.id}
             href={`/materiales/${m.id}`}
-            className="row-accent flex items-center justify-between gap-3 px-4 py-3.5 pl-5 transition-colors hover:bg-black/[0.02]"
+            onClick={(e) => {
+              if (m.locked) {
+                e.preventDefault();
+                openPaywall("material");
+              }
+            }}
+            className={`row-accent flex items-center justify-between gap-3 px-4 py-3.5 pl-5 transition-colors hover:bg-black/[0.02] ${m.locked ? "opacity-80" : ""}`}
+            data-locked={m.locked ? "true" : "false"}
           >
             <div className="min-w-0">
               <div className="line-clamp-2 text-[14.5px] font-semibold tracking-tight">
@@ -141,13 +161,35 @@ export default function MaterialesPage() {
               <div className="mt-0.5 text-xs text-[var(--micaa-muted)]">
                 {formatUnit(m.unit)}
                 {m.category?.name ? ` · ${titleCaseMaterial(m.category.name)}` : ""}
+                {!m.locked && m.updatedAt ? ` · ${updatedLabel(m.updatedAt)}` : ""}
               </div>
             </div>
-            <div className="measure shrink-0 text-[18px] font-semibold">
-              {formatBs(priceOf(m) * materialsFactor)}
-            </div>
+            {m.locked ? (
+              <div className="flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--micaa-line-strong)] bg-[var(--micaa-bg-elev)] px-2.5 py-1.5 text-xs font-medium text-[var(--micaa-muted)]">
+                <Lock className="h-3.5 w-3.5" /> Pro
+              </div>
+            ) : (
+              <div className="measure shrink-0 text-[18px] font-semibold">
+                {formatBs(priceOf(m) * materialsFactor)}
+              </div>
+            )}
           </Link>
         ))}
+        {!isLoading && catalog && !catalog.isPro && (
+          <div className="tech-card mt-2 flex flex-col items-start gap-2 p-4" data-testid="banner-pro-catalog">
+            <div className="font-display text-base font-semibold">Base de datos actualizada de materiales</div>
+            <p className="text-sm text-[var(--micaa-muted)]">
+              Ves los {catalog.freeLimit} materiales actualizados más recientes
+              {catalog.latestUpdatedAt ? ` (último: ${updatedLabel(catalog.latestUpdatedAt).replace("actualizado ", "")})` : ""}.
+              Los otros {catalog.totalMaterials - catalog.freeLimit > 0 ? catalog.totalMaterials - catalog.freeLimit : ""} materiales,
+              los precios por proveedor y los cómputos son del plan Pro.
+            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <LockedCta reason="catalog" />
+              <Link href="/planes" className="text-sm text-[var(--micaa-accent)] underline">Ver planes</Link>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

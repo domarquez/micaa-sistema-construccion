@@ -6,6 +6,8 @@ import { Link, useLocation } from "wouter";
 import { titleCaseMaterial } from "@/lib/lista";
 import { getCity } from "@/lib/city";
 import { PublicAdSense } from "@/components/ads/AdSenseSlot";
+import { Lock } from "lucide-react";
+import { authFetch, openPaywall, updatedLabel } from "@/lib/plan";
 
 type MaterialRow = {
   id: number;
@@ -16,6 +18,8 @@ type MaterialRow = {
   category?: { id: number; name: string };
   rebasedPrice?: string | number | null;
   lastUpdated?: string;
+  updatedAt?: string | null;
+  locked?: boolean;
 };
 
 type CityFactor = {
@@ -78,18 +82,19 @@ export default function PriceHome({ afterSearch }: { afterSearch?: React.ReactNo
 
   const materialsFactor = useMemo(() => matchFactor(factors, city), [factors, city]);
 
-  const { data: materials = [], isLoading } = useQuery<MaterialRow[]>({
-    queryKey: ["/api/public/materials", { q: submitted || undefined, limit: 100, city }],
+  const { data: catalog, isLoading } = useQuery<{ items: MaterialRow[] }>({
+    queryKey: ["/api/catalog/materials", { q: submitted || undefined, limit: 100, city, auth: !!localStorage.getItem("auth_token") }],
     queryFn: async () => {
       const params = new URLSearchParams();
       if (submitted) params.set("q", submitted);
       params.set("limit", "100");
-      const res = await fetch(`/api/public/materials?${params}`);
+      const res = await authFetch(`/api/catalog/materials?${params}`);
       if (!res.ok) throw new Error("No se pudo cargar materiales");
       return res.json();
     },
     staleTime: 60_000,
   });
+  const materials = catalog?.items ?? [];
 
   const rows = useMemo(
     () => (submitted ? materials : materials.slice(0, 8)),
@@ -153,7 +158,7 @@ export default function PriceHome({ afterSearch }: { afterSearch?: React.ReactNo
 
         <div className="mb-2 mt-2 flex items-center justify-between px-1">
           <span className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--micaa-muted)]">
-            {submitted ? "Resultados" : "Destacados"}
+            {submitted ? "Resultados" : "Actualizados recientemente"}
           </span>
         </div>
 
@@ -164,6 +169,12 @@ export default function PriceHome({ afterSearch }: { afterSearch?: React.ReactNo
               <Link
                 key={m.id}
                 href={`/materiales/${m.id}`}
+                onClick={(e) => {
+                  if (m.locked) {
+                    e.preventDefault();
+                    openPaywall("material");
+                  }
+                }}
                 className="row-accent flex items-center justify-between gap-3 px-4 py-3.5 pl-5 transition-colors hover:bg-black/[0.02]"
               >
                 <div className="min-w-0 text-left">
@@ -173,15 +184,21 @@ export default function PriceHome({ afterSearch }: { afterSearch?: React.ReactNo
                   <div className="mt-0.5 text-xs text-[var(--micaa-muted)]">
                     {formatUnit(m.unit)}
                     {m.category?.name ? ` · ${titleCaseMaterial(m.category.name)}` : ""}
-                    {" · estimada"}
+                    {m.locked ? "" : m.updatedAt ? ` · ${updatedLabel(m.updatedAt)}` : " · estimada"}
                   </div>
                 </div>
-                <div className="shrink-0 text-right">
-                  <div className="measure text-[18px] font-semibold text-[var(--micaa-fg)]">
-                    {formatBs(priceOf(m) * materialsFactor)}
+                {m.locked ? (
+                  <div className="flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--micaa-line-strong)] px-2.5 py-1.5 text-xs font-medium text-[var(--micaa-muted)]">
+                    <Lock className="h-3.5 w-3.5" /> Pro
                   </div>
-                  <div className="text-[11px] text-[var(--micaa-muted)]">Bs</div>
-                </div>
+                ) : (
+                  <div className="shrink-0 text-right">
+                    <div className="measure text-[18px] font-semibold text-[var(--micaa-fg)]">
+                      {formatBs(priceOf(m) * materialsFactor)}
+                    </div>
+                    <div className="text-[11px] text-[var(--micaa-muted)]">Bs</div>
+                  </div>
+                )}
               </Link>
             ))}
           {!isLoading && rows.length === 0 && (
