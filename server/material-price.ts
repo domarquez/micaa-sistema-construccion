@@ -23,6 +23,11 @@ import {
   type NetworkQuoteInput,
 } from "../shared/pricing";
 import {
+  resolveDisplayPrice,
+  type DisplayPrice,
+  type DisplayQuoteInput,
+} from "../shared/display-price";
+import {
   steelBaseFromKg,
   type SteelKgRef,
 } from "../shared/steel-kg";
@@ -255,6 +260,183 @@ function applyCityAndMarketPolicy(
   return out;
 }
 
+type MaterialRowT = typeof materials.$inferSelect;
+
+/**
+ * Base MICAA de un material (misma lógica que usaba la ficha):
+ * - rebased_price guardado, o ajuste de inflación al vuelo si está vacío;
+ * - acero con weight_kg: peso × mediana Bs/kg (≤60d) de la familia+ciudad.
+ * Solo lectura: no escribe materials.price ni rebased_price.
+ */
+export async function computeMaterialBase(
+  material: MaterialRowT,
+  categoryName: string,
+  ciudad: string | null | undefined,
+  materialsFactor: number,
+) {
+  const catalogPrice = num(material.price);
+  const materialWeightKg = optionalPositiveNum(material.weightKg);
+
+  // Prefer stored rebase; else compute on the fly (does not write)
+  let basePrice = material.rebasedPrice != null ? num(material.rebasedPrice) : null;
+  let origin = (material.priceOrigin as any) || null;
+  let alpha = 0.4;
+  let rebaseSkipped = false;
+  let baseKind: "kg" | "stored" | "estimated" = "stored";
+
+  if (basePrice == null || !origin) {
+    const r = rebaseCatalogPrice(catalogPrice, categoryName, DEFAULT_MACRO, material.name);
+    basePrice = r.basePrice;
+    origin = r.origin;
+    alpha = r.alpha;
+    rebaseSkipped = r.rebaseSkipped;
+    baseKind = "estimated";
+  } else {
+    const r = rebaseCatalogPrice(catalogPrice, categoryName, DEFAULT_MACRO, material.name);
+    alpha = r.alpha;
+    // if stored equals catalog and compute would skip, reflect that
+    rebaseSkipped = Math.abs(basePrice - catalogPrice) < 0.005 && r.rebaseSkipped;
+  }
+
+  // Live steel Bs/kg: weight × family+city median (≤60d quotes), fallback SCZ.
+  let steelKg: SteelKgRef | null = null;
+  let steelKgApplied = false;
+  if (materialWeightKg != null && materialWeightKg > 0) {
+    try {
+      steelKg = await getSteelKgRefForMaterial(
+        material.name,
+        categoryName,
+        ciudad || "Santa Cruz",
+      );
+    } catch (err) {
+      console.warn("[steel-kg] ref lookup failed", err);
+      steelKg = null;
+    }
+  }
+  if (steelKg) {
+    basePrice = steelBaseFromKg(materialWeightKg!, steelKg.medianBskg);
+    origin = "red_acero_kg";
+    rebaseSkipped = false;
+    steelKgApplied = true;
+    baseKind = "kg";
+  }
+
+  // Base MICAA is SCZ-anchored; scale by materialsFactor when a city factor exists.
+  // Skip factor when live steel ref already came from the viewer city.
+  const applyCityFactor =
+    materialsFactor !== 1 && !(steelKgApplied && steelKg?.note === "misma_ciudad");
+  const adjustedBase = applyCityFactor
+    ? Math.round(basePrice * materialsFactor * 100) / 100
+    : basePrice;
+
+  return { basePrice, origin, alpha, rebaseSkipped, steelKg, steelKgApplied, adjustedBase, baseKind };
+}
+
+/** Cotizaciones → entradas del precio único (sin Base, sin Market derivado, misma ciudad). */
+export function displayQuoteInputs(quotes: QuoteRow[], viewerCity: string | null): DisplayQuoteInput[] {
+  const city = viewerCity || "Santa Cruz";
+  return quotes
+    .filter((q) => q.kind !== "base" && q.source !== "market")
+    .filter((q) => q.city != null && citiesMatch(q.city, city))
+    .map((q) => ({
+      price: q.price,
+      ageDays: q.ageDays ?? 999,
+      label: q.provenanceName || q.label,
+      date: q.provenanceDate ?? null,
+    }));
+}
+
+function baseDateOf(material: MaterialRowT, kind: "kg" | "stored" | "estimated"): string | null {
+  if (kind === "kg") return null;
+  return toIsoDate(kind === "stored" ? material.rebasedAt ?? material.lastUpdated : material.lastUpdated);
+}
+
+/**
+ * Precio único para la LISTA (varios materiales a la vez). Misma regla y mismas
+ * funciones que la ficha: Base (computeMaterialBase) + cotizaciones públicas/proveedor.
+ * Solo lectura.
+ */
+export async function getDisplayPrices(
+  mats: Array<{ material: MaterialRowT; categoryName: string }>,
+  ciudad?: string | null,
+): Promise<Map<number, DisplayPrice>> {
+  const out = new Map<number, DisplayPrice>();
+  if (mats.length === 0) return out;
+  const ids = mats.map((m) => m.material.id);
+  const { materialsFactor } = await lookupMaterialsFactor(ciudad);
+
+  const quotesById = new Map<number, QuoteRow[]>();
+  const push = (id: number, q: QuoteRow) => {
+    const arr = quotesById.get(id) || [];
+    arr.push(q);
+    quotesById.set(id, arr);
+  };
+
+  const personRows = await db
+    .select({ ump: userMaterialPrices, user: users })
+    .from(userMaterialPrices)
+    .leftJoin(users, eq(userMaterialPrices.userId, users.id))
+    .where(and(inArray(userMaterialPrices.materialId, ids), eq(userMaterialPrices.isPublic, true)));
+  for (const row of personRows) {
+    if (row.ump.materialId == null) continue;
+    const source = detectPersonSource(row.ump, row.user?.username);
+    if (source === "market") continue;
+    const provenanceName =
+      row.ump.supplierName || parseSupplierNameFromReason(row.ump.reason) || null;
+    const label =
+      provenanceName ||
+      [row.user?.firstName, row.user?.lastName].filter(Boolean).join(" ") ||
+      row.user?.username ||
+      "Profesional";
+    push(row.ump.materialId, {
+      kind: "person",
+      label,
+      price: num(row.ump.price),
+      ageDays: daysSince(row.ump.updatedAt || row.ump.createdAt),
+      city: row.ump.city || row.user?.city || null,
+      provenanceName: provenanceName || label,
+      provenanceDate: toIsoDate(row.ump.updatedAt || row.ump.createdAt),
+      source,
+    });
+  }
+
+  const supplierRows = await db
+    .select({ msp: materialSupplierPrices, supplier: supplierCompanies })
+    .from(materialSupplierPrices)
+    .innerJoin(supplierCompanies, eq(materialSupplierPrices.supplierId, supplierCompanies.id))
+    .where(
+      and(
+        inArray(materialSupplierPrices.materialId, ids),
+        eq(materialSupplierPrices.isActive, true),
+        eq(supplierCompanies.isActive, true),
+      ),
+    );
+  for (const row of supplierRows) {
+    push(row.msp.materialId, {
+      kind: "supplier",
+      label: row.supplier.companyName,
+      price: num(row.msp.price),
+      ageDays: daysSince(row.msp.lastUpdated),
+      city: row.supplier.city,
+      provenanceName: row.supplier.companyName,
+      provenanceDate: toIsoDate(row.msp.lastUpdated),
+      source: "supplier",
+    });
+  }
+
+  for (const { material, categoryName } of mats) {
+    const b = await computeMaterialBase(material, categoryName, ciudad, materialsFactor);
+    out.set(
+      material.id,
+      resolveDisplayPrice(
+        { price: b.adjustedBase, kind: b.baseKind, date: baseDateOf(material, b.baseKind) },
+        displayQuoteInputs(quotesById.get(material.id) || [], ciudad || null),
+      ),
+    );
+  }
+  return out;
+}
+
 /**
  * GET payload for /api/public/material-price/:id?ciudad=
  * - Solo cotizaciones de proveedores de la misma ciudad (?ciudad=); base siempre.
@@ -291,64 +473,20 @@ export async function getPublicMaterialPrice(
   const catalogAgeDays = daysSince(material.lastUpdated);
   const materialWeightKg = optionalPositiveNum(material.weightKg);
 
-  // Prefer stored rebase; else compute on the fly (does not write)
-  let basePrice = material.rebasedPrice != null ? num(material.rebasedPrice) : null;
-  let origin = (material.priceOrigin as any) || null;
-  let alpha = 0.4;
-  let rebaseSkipped = false;
-
-  if (basePrice == null || !origin) {
-    const r = rebaseCatalogPrice(catalogPrice, categoryName, DEFAULT_MACRO, material.name);
-    basePrice = r.basePrice;
-    origin = r.origin;
-    alpha = r.alpha;
-    rebaseSkipped = r.rebaseSkipped;
-  } else {
-    const r = rebaseCatalogPrice(catalogPrice, categoryName, DEFAULT_MACRO, material.name);
-    alpha = r.alpha;
-    // if stored equals catalog and compute would skip, reflect that
-    rebaseSkipped = Math.abs(basePrice - catalogPrice) < 0.005 && r.rebaseSkipped;
-  }
-
   const { cityFactor, factorCity, materialsFactor } = await lookupMaterialsFactor(
     ciudad,
   );
 
-  // Live steel Bs/kg: weight × family+city median (≤60d quotes), fallback SCZ.
-  // Overrides stored rebasedPrice / catalog rebase for eligible steel with weight.
-  // Never writes materials.price. Market = adjustedBase × STREET_NO_INVOICE.
-  let steelKg: SteelKgRef | null = null;
-  let steelKgApplied = false;
-  if (materialWeightKg != null && materialWeightKg > 0) {
-    try {
-      steelKg = await getSteelKgRefForMaterial(
-        material.name,
-        categoryName,
-        ciudad || "Santa Cruz",
-      );
-    } catch (err) {
-      console.warn("[steel-kg] ref lookup failed", err);
-      steelKg = null;
-    }
-  }
-  if (steelKg) {
-    // Ref median is city-local when note=misma_ciudad; SCZ (or other) otherwise.
-    const liveBase = steelBaseFromKg(materialWeightKg!, steelKg.medianBskg);
-    basePrice = liveBase;
-    origin = "red_acero_kg";
-    rebaseSkipped = false;
-    steelKgApplied = true;
-    // Same-city ref already prices that city — do not re-apply materialsFactor.
-    // Fallback SCZ/otra keeps SCZ-anchored semantics → apply materialsFactor below.
-  }
-
-  // Base MICAA is SCZ-anchored; scale by materialsFactor when a city factor exists.
-  // Skip factor when live steel ref already came from the viewer city.
-  const applyCityFactor =
-    materialsFactor !== 1 && !(steelKgApplied && steelKg?.note === "misma_ciudad");
-  const adjustedBase = applyCityFactor
-    ? Math.round(basePrice * materialsFactor * 100) / 100
-    : basePrice;
+  const {
+    basePrice,
+    origin,
+    alpha,
+    rebaseSkipped,
+    steelKg,
+    steelKgApplied,
+    adjustedBase,
+    baseKind,
+  } = await computeMaterialBase(material, categoryName, ciudad, materialsFactor);
 
   const quotes: QuoteRow[] = [
     {
@@ -502,10 +640,16 @@ export async function getPublicMaterialPrice(
   // Order: base → providers → MICAA Market (sin IVA) last
   const sorted = sortQuotes(visibleQuotes, viewerCity);
 
+  const display = resolveDisplayPrice(
+    { price: adjustedBase, kind: baseKind, date: baseDateOf(material, baseKind) },
+    displayQuoteInputs(visibleQuotes, viewerCity),
+  );
+
   return {
     materialId: material.id,
     name: material.name,
     unit: material.unit,
+    ...display,
     weightKg: materialWeightKg,
     pricePerKg: computePricePerKg(adjustedBase, materialWeightKg),
     category: categoryName,

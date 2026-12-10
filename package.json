@@ -16,6 +16,7 @@
     "verify:apu-6h": "tsx scripts/verify-apu-muro-6h.ts",
     "test:wa-auth": "tsx scripts/test-wa-auth.ts",
     "test:steel-kg": "tsx scripts/test-steel-kg.ts",
+    "test:display-price": "tsx scripts/test-display-price.ts",
     "test:wa-login-link": "node scripts/playwright-wa-login-link.mjs"
   },
   "dependencies": {
