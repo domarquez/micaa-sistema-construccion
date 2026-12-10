@@ -114,7 +114,7 @@ async function test(name: string, fn: () => Promise<void>) {
 
   let token = "";
   let cookie = "";
-  await test("request outbound está deshabilitado (USE_INBOUND) y no envía", async () => {
+  await test("request de número NO registrado no envía (USE_INBOUND)", async () => {
     const n = sent.length;
     const r = await call("POST", "/api/auth/wa/request", { phone: "7123 4567" }, ip(1));
     assert.equal(r.status, 403);
@@ -136,7 +136,7 @@ async function test(name: string, fn: () => Promise<void>) {
     assert.ok(logs.every((l) => !l.includes(codeFromLastMessage())), "logs sin el código");
   });
 
-  await test("cooldown de 60 s por número (inbound)", async () => {
+  await test("cooldown de 120 s por número (inbound)", async () => {
     const n = sent.length;
     await issueViaInbound("59171234567");
     assert.equal(sent.length, n + 1, "aviso de cooldown (texto, no OTP nuevo) o nada");
@@ -146,7 +146,7 @@ async function test(name: string, fn: () => Promise<void>) {
 
   let loginCode = "";
   await test("nuevo código tras cooldown para verify", async () => {
-    advance(61_000);
+    advance(121_000);
     await issueViaInbound("59171234567");
     loginCode = codeFromLastMessage();
     assert.match(loginCode, /^\d{6}$/);
@@ -210,15 +210,16 @@ async function test(name: string, fn: () => Promise<void>) {
   });
 
   await test("máximo N envíos por número por hora (inbound)", async () => {
-    const { OTP_MAX_PER_PHONE_HOUR } = await import("../server/wa-auth/otp");
+    const { OTP_MAX_PER_PHONE_HOUR: H, OTP_MAX_PER_PHONE_DAY: D } = await import("../server/wa-auth/otp");
+    const OTP_MAX_PER_PHONE_HOUR = Math.min(H, D); // el tope diario (5/24 h) es más estricto
     const before = sent.filter((s) => s.to === "+59176543210" && /^Tu código MICAA es/.test(s.text)).length;
     for (let i = 0; i < OTP_MAX_PER_PHONE_HOUR; i++) {
-      advance(61_000);
+      advance(121_000);
       await issueViaInbound("59176543210");
     }
     const mid = sent.filter((s) => s.to === "+59176543210" && /^Tu código MICAA es/.test(s.text)).length;
     assert.equal(mid - before, OTP_MAX_PER_PHONE_HOUR);
-    advance(61_000);
+    advance(121_000);
     await issueViaInbound("59176543210");
     const after = sent.filter((s) => s.to === "+59176543210" && /^Tu código MICAA es/.test(s.text)).length;
     assert.equal(after, mid, "no emite OTP nuevo al superar el cupo");
@@ -237,7 +238,7 @@ async function test(name: string, fn: () => Promise<void>) {
   });
 
   await test("código vence a los 5 min", async () => {
-    advance(61_000);
+    advance(121_000);
     await issueViaInbound("59160000002");
     const c = codeFromLastMessage();
     advance(5 * 60_000 + 1000);
@@ -306,7 +307,7 @@ async function test(name: string, fn: () => Promise<void>) {
 
   await test("vincular WhatsApp a cuenta existente con correo/contraseña (código por inbound)", async () => {
     const legacy = jwt.sign({ userId: 1, username: "diego", email: "diego@example.com", role: "user" }, process.env.JWT_SECRET!, { expiresIn: "24h" });
-    advance(61_000);
+    advance(121_000);
     const rq = await call("POST", "/api/auth/wa/link/request", { phone: "79999999" }, { Authorization: `Bearer ${legacy}`, ...ip(8) });
     assert.equal(rq.status, 403);
     assert.equal(rq.json.code, "USE_INBOUND");
@@ -314,7 +315,7 @@ async function test(name: string, fn: () => Promise<void>) {
     const lv = await call("POST", "/api/auth/wa/link/verify", { phone: "79999999", code: codeFromLastMessage() }, { Authorization: `Bearer ${legacy}`, ...ip(8) });
     assert.equal(lv.status, 200);
     assert.equal(users.users[0].phone, "+59179999999");
-    advance(61_000);
+    advance(121_000);
     await issueViaInbound("59179999999");
     const v = await call("POST", "/api/auth/wa/verify", { phone: "79999999", code: codeFromLastMessage() }, ip(8));
     assert.equal(v.status, 200);
@@ -323,14 +324,56 @@ async function test(name: string, fn: () => Promise<void>) {
     assert.equal((await call("GET", "/api/legacy-protected", undefined, { Authorization: `Bearer ${legacy}` })).status, 200);
   });
 
-  await test("request no revela si el número existe (misma USE_INBOUND)", async () => {
-    advance(3600_000);
-    const a = await call("POST", "/api/auth/wa/request", { phone: "79999999" }, ip(9));
-    const b = await call("POST", "/api/auth/wa/request", { phone: "79999998" }, ip(9));
-    assert.equal(a.status, 403);
-    assert.equal(b.status, 403);
-    assert.equal(a.json.code, "USE_INBOUND");
-    assert.equal(a.json.message, b.json.message);
+  await test("outbound: número de cuenta registrada recibe el código de MICAA", async () => {
+    advance(25 * 3600_000);
+    const n = sent.length;
+    const r = await call("POST", "/api/auth/wa/request", { phone: "7666 6666" }, ip(9));
+    assert.equal(r.status, 200);
+    assert.equal(r.json.mode, "outbound");
+    assert.equal(sent.length, n + 1);
+    assert.equal(sent[sent.length - 1].to, "+59176666666");
+    assert.match(sent[sent.length - 1].text, /^Tu código MICAA es \d{6}\./);
+    assert.ok(!JSON.stringify(r.json).includes(codeFromLastMessage()), "la respuesta no trae el código");
+    const v = await call("POST", "/api/auth/wa/verify", { phone: "76666666", code: codeFromLastMessage() }, ip(9));
+    assert.equal(v.status, 200);
+    assert.equal(v.json.user.id, 50);
+  });
+
+  await test("outbound: 1 código cada 2 min por número", async () => {
+    advance(25 * 3600_000);
+    const a = await call("POST", "/api/auth/wa/request", { phone: "76666666" }, ip(9));
+    assert.equal(a.status, 200);
+    const n = sent.length;
+    const b = await call("POST", "/api/auth/wa/request", { phone: "76666666" }, ip(9));
+    assert.equal(b.status, 429);
+    assert.equal(b.json.code, "COOLDOWN");
+    assert.equal(sent.length, n);
+  });
+
+  await test("outbound: máximo 5 códigos por número en 24 h", async () => {
+    advance(25 * 3600_000);
+    let ok = 0;
+    for (let i = 0; i < 5; i++) {
+      const r = await call("POST", "/api/auth/wa/request", { phone: "76666666" }, ip(9));
+      if (r.status === 200) ok++;
+      advance(3 * 60_000);
+    }
+    assert.equal(ok, 5);
+    const n = sent.length;
+    const r6 = await call("POST", "/api/auth/wa/request", { phone: "76666666" }, ip(9));
+    assert.equal(r6.status, 429);
+    assert.equal(sent.length, n);
+  });
+
+  await test("números no registrados siguen sin recibir outbound", async () => {
+    advance(25 * 3600_000);
+    const n = sent.length;
+    const a = await call("POST", "/api/auth/wa/request", { phone: "79999911" }, ip(9));
+    const b = await call("POST", "/api/auth/wa/request", { phone: "79999912" }, ip(9));
+    assert.equal(a.status, 403, JSON.stringify(a.json));
+    assert.equal(a.json.code, "USE_INBOUND", JSON.stringify(a.json));
+    assert.equal(b.json.code, "USE_INBOUND", JSON.stringify(b.json));
+    assert.equal(sent.length, n);
   });
 
   await test("login por WhatsApp de cuenta existente con teléfono sin verificar → queda verificado", async () => {

@@ -20,6 +20,8 @@ export interface OtpRow {
 export interface OtpStore {
   countByPhoneSince(phone: string, since: Date): Promise<number>;
   countByIpSince(ip: string, since: Date): Promise<number>;
+  /** Total de códigos enviados (no fallidos) por la línea desde `since` (tope global diario). */
+  countAllSince(since: Date): Promise<number>;
   lastCreatedAt(phone: string): Promise<Date | null>;
   /** Invalida (consume) los códigos vigentes anteriores del número. */
   supersedeActive(phone: string, now: Date): Promise<void>;

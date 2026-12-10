@@ -12,6 +12,9 @@ export function createMemoryOtpStore(): OtpStore & { rows: OtpRow[] } {
     async countByIpSince(ip, since) {
       return rows.filter((r) => r.requestIp === ip && r.createdAt >= since && r.sendStatus !== "failed").length;
     },
+    async countAllSince(since) {
+      return rows.filter((r) => r.createdAt >= since && r.sendStatus !== "failed").length;
+    },
     async lastCreatedAt(phone) {
       const list = rows.filter((r) => r.phone === phone);
       return list.length ? list[list.length - 1].createdAt : null;

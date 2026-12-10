@@ -12,10 +12,15 @@ import { maskPhone } from "./phone";
 
 export const OTP_TTL_MS = 5 * 60_000;
 export const OTP_MAX_ATTEMPTS = 5;
-export const OTP_COOLDOWN_MS = 60_000;
+export const OTP_COOLDOWN_MS = Math.max(1, Number(process.env.OTP_COOLDOWN_SECONDS) || 120) * 1000;
 /** Beta: 8/hora (antes 3). Override con OTP_MAX_PER_PHONE_HOUR. */
 export const OTP_MAX_PER_PHONE_HOUR = Math.max(1, Number(process.env.OTP_MAX_PER_PHONE_HOUR) || 8);
 export const OTP_MAX_PER_IP_HOUR = Math.max(1, Number(process.env.OTP_MAX_PER_IP_HOUR) || 20);
+/** Tope por número en 24 h (protege la línea de bloqueos). */
+export const OTP_MAX_PER_PHONE_DAY = Math.max(1, Number(process.env.OTP_MAX_PER_PHONE_DAY) || 5);
+/** Tope global de códigos por la línea en 24 h. */
+export const OTP_MAX_GLOBAL_DAY = Math.max(1, Number(process.env.OTP_MAX_GLOBAL_DAY) || 30);
+const DAY_MS = 24 * 3600_000;
 
 export function otpMessage(code: string): string {
   return `Tu código MICAA es ${code}. Vence en 5 minutos. Si no lo pediste, ignóralo.`;
@@ -48,7 +53,7 @@ export function safeEqualHex(a: string, b: string): boolean {
 
 export type IssueResult =
   | { ok: true; otpId: number }
-  | { ok: false; reason: "cooldown" | "phone_limit" | "ip_limit"; retryAfterSeconds: number }
+  | { ok: false; reason: "cooldown" | "phone_limit" | "ip_limit" | "phone_day_limit" | "global_limit"; retryAfterSeconds: number }
   | { ok: false; reason: "send_failed"; error: string };
 
 export interface OtpService {
@@ -64,6 +69,7 @@ export function createOtpService(deps: { store: OtpStore; sender: WaSender; now?
     async issue({ phone, ip, purpose, channel, userId = null }) {
       const t = now();
       const hourAgo = new Date(t.getTime() - 3600_000);
+      const dayAgo = new Date(t.getTime() - DAY_MS);
 
       const last = await deps.store.lastCreatedAt(phone);
       if (last && t.getTime() - last.getTime() < OTP_COOLDOWN_MS) {
@@ -74,6 +80,13 @@ export function createOtpService(deps: { store: OtpStore; sender: WaSender; now?
       }
       if ((await deps.store.countByPhoneSince(phone, hourAgo)) >= OTP_MAX_PER_PHONE_HOUR) {
         return { ok: false, reason: "phone_limit", retryAfterSeconds: 3600 };
+      }
+      if ((await deps.store.countByPhoneSince(phone, dayAgo)) >= OTP_MAX_PER_PHONE_DAY) {
+        return { ok: false, reason: "phone_day_limit", retryAfterSeconds: 24 * 3600 };
+      }
+      if ((await deps.store.countAllSince(dayAgo)) >= OTP_MAX_GLOBAL_DAY) {
+        log(`[wa-auth] tope global diario alcanzado (${OTP_MAX_GLOBAL_DAY}/24h); no se envía a ${maskPhone(phone)}`);
+        return { ok: false, reason: "global_limit", retryAfterSeconds: 3600 };
       }
 
       const code = generateCode();

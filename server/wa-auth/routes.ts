@@ -1,7 +1,7 @@
 /**
  * Rutas de login por WhatsApp + dispositivos recordados.
  *   GET  /api/auth/wa/config
- *   POST /api/auth/wa/request        {phone}            (disabled: returns USE_INBOUND)
+ *   POST /api/auth/wa/request        {phone}            (registrado: MICAA envía el código; desconocido: USE_INBOUND)
  *   POST /api/auth/wa/verify         {phone, code, deviceName?}
  *   POST /api/auth/wa/link/request   {phone}            (auth; disabled: USE_INBOUND)
  *   POST /api/auth/wa/link/verify    {phone, code}      (auth)
@@ -159,15 +159,43 @@ export function registerWaAuthRoutes(app: Express, deps: WaAuthDeps): { sessions
     res.json({ ok: true, enabled, ref, requestText: text, waLink: `https://wa.me/${digits}?text=${encodeURIComponent(text)}` });
   });
 
+  // Límite por IP para pedidos outbound (además de los límites por número de otp.issue).
+  const outboundHits = new Map<string, number[]>();
+  function outboundRateOk(ip: string): boolean {
+    const t = Date.now();
+    const list = (outboundHits.get(ip) || []).filter((x) => t - x < 3600_000);
+    list.push(t);
+    outboundHits.set(ip, list);
+    if (outboundHits.size > 10000) outboundHits.delete(outboundHits.keys().next().value!);
+    return list.length <= 20;
+  }
+
   /**
-   * Outbound OTP initiation is disabled: MICAA only replies to an inbound WhatsApp
-   * ("Quiero mi código MICAA"). Keeps the same shape for existing/non-existing phones.
+   * Login "outbound" solo para cuentas ya registradas con ese teléfono: MICAA les manda el código.
+   * Números desconocidos (registro): no se envía nada; se devuelve el flujo inbound (USE_INBOUND + wa.me).
+   * purpose "link" sigue siendo solo inbound.
    */
-  async function handleRequest(req: Request, res: Response, _purpose: "login" | "link", _userId: number | null) {
+  async function handleRequest(req: Request, res: Response, purpose: "login" | "link", _userId: number | null) {
     const phone = normalizePhoneE164(req.body?.phone);
     if (!phone) return res.status(400).json(INVALID_PHONE);
     if (!sender.isConfigured()) {
       return res.status(503).json({ ok: false, code: "WA_NOT_CONFIGURED", message: "El envío por WhatsApp no está disponible en este momento." });
+    }
+    if (purpose === "login") {
+      const existing = await deps.users.findByPhone(phone);
+      if (existing && existing.isActive && outboundRateOk(clientIp(req) || "?")) {
+        const out = await otp.issue({ phone, ip: clientIp(req) || null, purpose: "login", channel: "outbound", userId: existing.id });
+        if (out.ok) {
+          log(`[wa-auth] outbound login user=${existing.id} phone=${maskPhone(phone)}`);
+          return res.json({
+            ok: true, mode: "outbound",
+            message: "Te enviamos el código por WhatsApp. Escribilo acá; vence en 5 minutos.",
+            codeTtlSeconds: OTP_TTL_MS / 1000,
+          });
+        }
+        if (out.reason !== "send_failed") return issueErrorResponse(res, out);
+        log(`[wa-auth] outbound falló para ${maskPhone(phone)}; se ofrece flujo inbound`);
+      }
     }
     const digits = e164ToDigits((await sender.getInstanceNumber()) || "") || e164ToDigits(process.env.MICAA_WA_LOGIN_NUMBER || "") || "59176105183";
     const waLink = `https://wa.me/${digits}?text=${encodeURIComponent(LOGIN_REQUEST_TEXT)}`;
@@ -254,7 +282,7 @@ export function registerWaAuthRoutes(app: Express, deps: WaAuthDeps): { sessions
         if (!out.ok) {
           log(`[wa-auth] inbound ${maskPhone(r.phone)} no enviado: ${out.reason}`);
           // Antes el usuario escribía a MICAA y no recibía nada (parecía "el teléfono no responde").
-          if (out.reason === "cooldown" || out.reason === "phone_limit" || out.reason === "ip_limit") {
+          if (out.reason !== "send_failed") {
             const mins = Math.max(1, Math.ceil((out.retryAfterSeconds || 60) / 60));
             try {
               await sender.sendText(

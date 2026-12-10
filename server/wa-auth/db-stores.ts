@@ -20,6 +20,11 @@ export const dbOtpStore: OtpStore = {
       .where(and(eq(authOtpCodes.requestIp, ip), gte(authOtpCodes.createdAt, since), ne(authOtpCodes.sendStatus, "failed")));
     return Number(r?.n || 0);
   },
+  async countAllSince(since) {
+    const [r] = await db.select({ n: sql<number>`count(*)::int` }).from(authOtpCodes)
+      .where(and(gte(authOtpCodes.createdAt, since), ne(authOtpCodes.sendStatus, "failed")));
+    return Number(r?.n || 0);
+  },
   async lastCreatedAt(phone) {
     const [r] = await db.select({ c: authOtpCodes.createdAt }).from(authOtpCodes)
       .where(eq(authOtpCodes.phone, phone)).orderBy(desc(authOtpCodes.createdAt)).limit(1);
