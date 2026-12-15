@@ -1,5 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { db } from './db';
+import { listMaterialResearchStatus, summarizeResearch, researchToCsv } from './to-research';
 import { users, materials, activities, projects, supplierCompanies, cityPriceFactors, constructionPhases, materialCategories, tools, laborCategories, companyAdvertisements, budgets, budgetItems, activityCompositions, priceSettings, userMaterialPrices, userActivities, userActivityCompositions, customActivities, customActivityCompositions, constructionNews, siteStats, phoneVerificationCodes } from '../shared/schema';
 import { whatsappService } from './whatsapp-service';
 import { resendService } from './resend-service';
@@ -2414,6 +2415,25 @@ export async function registerRoutes(app: any) {
 
   // Plan MICAA Pro (freemium): catálogo con candado, solicitud y activación admin
   registerPlanRoutes(app, requireAuth as any, requireAdmin);
+
+  // Lista "por investigar" (solo admin, solo lectura): materiales cuyo precio es rebasado y no verificado.
+  // GET /api/admin/materials/to-research?status=por_investigar|sin_precio|verificado|anclado_red|cotizacion_reciente|all&format=csv
+  app.get("/api/admin/materials/to-research", requireAdmin, async (req, res) => {
+    try {
+      const rows = await listMaterialResearchStatus();
+      const summary = summarizeResearch(rows);
+      const st = typeof req.query.status === "string" ? req.query.status : "";
+      const pick = st === "all" ? rows : st ? rows.filter((r) => r.status === st) : rows.filter((r) => r.status === "por_investigar" || r.status === "sin_precio");
+      if (req.query.format === "csv") {
+        res.setHeader("Content-Type", "text/csv; charset=utf-8");
+        return res.send(researchToCsv(pick));
+      }
+      res.json({ ...summary, items: pick });
+    } catch (error) {
+      console.error("Error to-research:", error);
+      res.status(500).json({ message: "Failed to compute to-research list" });
+    }
+  });
 
   // CRUD MATERIALES - ADMIN
   app.get("/api/admin/materials", requireAdmin, async (req, res) => {

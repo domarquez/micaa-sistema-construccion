@@ -12,6 +12,7 @@ import {
 import { and, eq, desc, inArray, or, isNull, gte, lte } from "drizzle-orm";
 import {
   rebaseCatalogPrice,
+  isVerifiedCurrentPrice,
   summarizeNetwork,
   daysSince,
   supplierLink,
@@ -297,7 +298,21 @@ export async function getPublicMaterialPrice(
   let alpha = 0.4;
   let rebaseSkipped = false;
 
-  if (basePrice == null || !origin) {
+  // Regla de precio verificado: precio actualizado y verificado → tal cual, sin rebase (ver shared/pricing.ts).
+  const priceVerified = isVerifiedCurrentPrice({
+    price: catalogPrice,
+    priceOrigin: material.priceOrigin,
+    rebasedPrice: material.rebasedPrice != null ? num(material.rebasedPrice) : null,
+    lastUpdated: material.lastUpdated,
+  });
+
+  if (priceVerified) {
+    const r = rebaseCatalogPrice(catalogPrice, categoryName, DEFAULT_MACRO, material.name);
+    basePrice = catalogPrice;
+    origin = (material.priceOrigin as any) || "mercado";
+    alpha = r.alpha;
+    rebaseSkipped = true;
+  } else if (basePrice == null || !origin) {
     const r = rebaseCatalogPrice(catalogPrice, categoryName, DEFAULT_MACRO, material.name);
     basePrice = r.basePrice;
     origin = r.origin;
@@ -515,7 +530,8 @@ export async function getPublicMaterialPrice(
     catalogAgeDays,
     basePrice: adjustedBase,
     basePriceScz: basePrice,
-    baseLabel: "estimada",
+    baseLabel: priceVerified && !steelKgApplied ? "verificada" : "estimada",
+    priceVerified,
     rebaseSkipped,
     city: viewerCity,
     cityFactor,

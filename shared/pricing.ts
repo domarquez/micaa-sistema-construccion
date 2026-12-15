@@ -129,6 +129,38 @@ export function rebaseCatalogPrice(
   };
 }
 
+/**
+ * Regla de precio verificado (Diego, 15/12/2026):
+ *  1) Si el material tiene un precio actualizado y verificado, se usa tal cual (sin ajuste por inflación / tipo de cambio).
+ *  2) Si no, se sigue usando el precio rebasado (guardado o calculado al vuelo) y el material queda en la lista "por investigar".
+ *
+ * "Verificado" se deduce de campos existentes (sin esquema nuevo):
+ *  - price_origin = 'mercado' (marca explícita: precio de mercado ya cotizado/curado; es la misma marca que usa
+ *    scripts/apply-fresh-prices.ts --update-base), o
+ *  - el precio de catálogo se cargó DESPUÉS del lote de rebase global (last_updated >= RECENT_PRICE_CUTOFF) y no tiene
+ *    rebased_price (nunca fue rebasado): ya está en valores actuales.
+ * Las cotizaciones recientes de proveedores (≤ 90 días) son otra vía y se muestran aparte como cotizaciones.
+ * NUNCA escribe materials.price ni rebased_price.
+ */
+export const VERIFIED_PRICE_ORIGIN = "mercado";
+/** Fecha del lote de rebase global (materials.rebased_at mínimo = 2026-09-15). Precios cargados después ya son actuales. */
+export const RECENT_PRICE_CUTOFF = "2026-09-15";
+
+export function isVerifiedCurrentPrice(m: {
+  price: number;
+  priceOrigin?: string | null;
+  rebasedPrice?: number | null;
+  lastUpdated?: Date | string | null;
+}): boolean {
+  if (!(m.price > 0) || !Number.isFinite(m.price)) return false;
+  if (m.priceOrigin === VERIFIED_PRICE_ORIGIN) return true;
+  if (m.rebasedPrice == null && m.lastUpdated) {
+    const t = (typeof m.lastUpdated === "string" ? new Date(m.lastUpdated) : m.lastUpdated).getTime();
+    if (Number.isFinite(t) && t >= new Date(RECENT_PRICE_CUTOFF + "T00:00:00-04:00").getTime()) return true;
+  }
+  return false;
+}
+
 export const NETWORK = {
   LAMBDA: Math.LOG2E / 15, // ln(2)/15
   CITY_SAME: 1.0,
