@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { priceCaption, type DisplayPriceFields } from "@/lib/display-price";
 import { formatBs, formatUnit, relativeDays } from "@/lib/format";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "wouter";
@@ -34,7 +35,7 @@ type Quote = {
   estimated?: boolean;
 };
 
-type Payload = {
+type Payload = DisplayPriceFields & {
   materialId: number;
   name: string;
   unit: string;
@@ -343,6 +344,15 @@ export default function MaterialDetail() {
             <button type="button" className="btn-micaa-primary" onClick={() => openPaywall("material")}>Suscribite a Pro</button>
             <Link href="/planes" className="text-sm text-[var(--micaa-accent)] underline">Ver planes</Link>
           </div>
+        </div>
+      )}
+      {!data.locked && data.displayPrice != null && (
+        <div className="tech-card mt-6 flex items-baseline justify-between gap-3 p-4" data-testid="display-price">
+          <div>
+            <div className="text-sm text-[var(--micaa-muted)]">Precio MICAA · {city}</div>
+            <div className="text-xs text-[var(--micaa-muted)]">{priceCaption(data)}</div>
+          </div>
+          <div className="measure text-[22px] font-semibold">{formatBs(data.displayPrice)}</div>
         </div>
       )}
       <div className="mt-6 flex flex-col gap-2">

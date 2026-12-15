@@ -13,6 +13,7 @@ import jwt from "jsonwebtoken";
 import { and, eq, ilike, or, sql } from "drizzle-orm";
 import { db } from "./db";
 import { users, materials, materialCategories, projects, budgets } from "../shared/schema";
+import { getDisplayPrices } from "./material-price";
 import {
   FREE_LATEST_LIMIT,
   computePlan,
@@ -200,9 +201,25 @@ export function registerPlanRoutes(app: any, requireAuth: Mw, requireAdmin: Mw) 
       const cats = await db.select().from(materialCategories);
       const catName = new Map(cats.map((c) => [c.id, c.name]));
       const upd = await updatedAtFor(rows.map((r) => r.id));
+      // Precio único (misma función que la ficha). Solo para materiales abiertos: el candado no cambia.
+      const cityParam = typeof req.query.city === "string" && req.query.city.trim() ? req.query.city.trim().slice(0, 60) : null;
+      const openRows = rows.filter((m) => plan.isPro || freeIds.has(m.id));
+      const display = await getDisplayPrices(
+        openRows.map((m) => ({ material: m, categoryName: catName.get(m.categoryId) || "Sin categoría" })),
+        cityParam,
+      ).catch((e) => {
+        console.error("display price error:", e);
+        return new Map();
+      });
       const items = rows.map((m) => {
         const locked = !plan.isPro && !freeIds.has(m.id);
+        const dp = locked ? null : display.get(m.id) ?? null;
         return {
+          displayPrice: dp ? dp.displayPrice : null,
+          priceSource: dp ? dp.priceSource : null,
+          priceDate: dp ? dp.priceDate : null,
+          supplierCount: dp ? dp.supplierCount : 0,
+          priceFlag: dp ? dp.priceFlag : null,
           id: m.id,
           name: m.name,
           unit: m.unit,

@@ -10,8 +10,9 @@ import { track } from "@/lib/analytics";
 import { Lock } from "lucide-react";
 import { authFetch, openPaywall, updatedLabel } from "@/lib/plan";
 import { LockedCta } from "@/components/plan/LockedCta";
+import { priceCaption, type DisplayPriceFields } from "@/lib/display-price";
 
-type MaterialRow = {
+type MaterialRow = DisplayPriceFields & {
   id: number;
   name: string;
   unit: string;
@@ -27,6 +28,12 @@ type CityFactor = {
   city: string;
   materialsFactor: string | number;
 };
+
+/** Precio único del servidor; si falta (respuesta vieja) cae al valor guardado × factor de ciudad. */
+function shownPrice(m: MaterialRow, factor: number): number | null {
+  if (m.displayPrice !== undefined) return m.displayPrice;
+  return priceOf(m) * factor;
+}
 
 function priceOf(m: MaterialRow): number {
   const reb = m.rebasedPrice != null ? parseFloat(String(m.rebasedPrice)) : NaN;
@@ -102,6 +109,7 @@ export default function MaterialesPage() {
       const params = new URLSearchParams();
       if (q.trim()) params.set("q", q.trim());
       params.set("limit", "100");
+      params.set("city", city);
       const res = await authFetch(`/api/catalog/materials?${params}`);
       if (!res.ok) throw new Error("Error al cargar");
       return res.json();
@@ -169,8 +177,13 @@ export default function MaterialesPage() {
                 <Lock className="h-3.5 w-3.5" /> Pro
               </div>
             ) : (
-              <div className="measure shrink-0 text-[18px] font-semibold">
-                {formatBs(priceOf(m) * materialsFactor)}
+              <div className="shrink-0 text-right">
+                <div className="measure text-[18px] font-semibold" data-testid={`price-${m.id}`}>
+                  {shownPrice(m, materialsFactor) != null ? formatBs(shownPrice(m, materialsFactor)) : "Consultar"}
+                </div>
+                {priceCaption(m) && (
+                  <div className="max-w-[10rem] text-[11px] leading-tight text-[var(--micaa-muted)]">{priceCaption(m)}</div>
+                )}
               </div>
             )}
           </Link>

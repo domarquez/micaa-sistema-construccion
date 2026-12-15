@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { priceCaption, type DisplayPriceFields } from "@/lib/display-price";
 import { ListSkeleton } from "@/components/ui/states";
 import { formatBs, formatUnit } from "@/lib/format";
 import { useQuery } from "@tanstack/react-query";
@@ -9,7 +10,7 @@ import { PublicAdSense } from "@/components/ads/AdSenseSlot";
 import { Lock } from "lucide-react";
 import { authFetch, openPaywall, updatedLabel } from "@/lib/plan";
 
-type MaterialRow = {
+type MaterialRow = DisplayPriceFields & {
   id: number;
   name: string;
   unit: string;
@@ -34,6 +35,12 @@ const SUGGESTIONS = [
   { q: "tajibo", label: "tajibo" },
   { q: "platina", label: "platina" },
 ];
+
+/** Precio único del servidor; si falta (respuesta vieja) cae al valor guardado × factor de ciudad. */
+function shownPrice(m: MaterialRow, factor: number): number | null {
+  if (m.displayPrice !== undefined) return m.displayPrice;
+  return priceOf(m) * factor;
+}
 
 function priceOf(m: MaterialRow): number {
   const reb = m.rebasedPrice != null ? parseFloat(String(m.rebasedPrice)) : NaN;
@@ -88,6 +95,7 @@ export default function PriceHome({ afterSearch }: { afterSearch?: React.ReactNo
       const params = new URLSearchParams();
       if (submitted) params.set("q", submitted);
       params.set("limit", "100");
+      params.set("city", city);
       const res = await authFetch(`/api/catalog/materials?${params}`);
       if (!res.ok) throw new Error("No se pudo cargar materiales");
       return res.json();
@@ -193,10 +201,12 @@ export default function PriceHome({ afterSearch }: { afterSearch?: React.ReactNo
                   </div>
                 ) : (
                   <div className="shrink-0 text-right">
-                    <div className="measure text-[18px] font-semibold text-[var(--micaa-fg)]">
-                      {formatBs(priceOf(m) * materialsFactor)}
+                    <div className="measure text-[18px] font-semibold text-[var(--micaa-fg)]" data-testid={`price-${m.id}`}>
+                      {shownPrice(m, materialsFactor) != null ? formatBs(shownPrice(m, materialsFactor)) : "Consultar"}
                     </div>
-                    <div className="text-[11px] text-[var(--micaa-muted)]">Bs</div>
+                    {priceCaption(m) && (
+                      <div className="max-w-[10rem] text-[11px] leading-tight text-[var(--micaa-muted)]">{priceCaption(m)}</div>
+                    )}
                   </div>
                 )}
               </Link>
