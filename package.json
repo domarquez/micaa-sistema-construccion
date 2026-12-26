@@ -17,6 +17,7 @@
     "test:wa-auth": "tsx scripts/test-wa-auth.ts",
     "test:steel-kg": "tsx scripts/test-steel-kg.ts",
     "test:prefab": "tsx scripts/test-prefab-integration.ts",
+    "test:read-cache": "tsx scripts/test-apu-read-cache.ts",
     "test:wa-login-link": "node scripts/playwright-wa-login-link.mjs"
   },
   "dependencies": {

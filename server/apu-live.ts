@@ -30,6 +30,7 @@ import {
 } from "../shared/schema";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { getPublicMaterialPrice, getCityFactors } from "./material-price";
+import type { ApuReadCache } from "./apu-read-cache";
 import {
   APU_DEFAULT_PERCENTAGES,
   APU_SOURCE_LABELS,
@@ -153,6 +154,11 @@ export interface ComputeApuOptions {
    * así dos actividades concurrentes no consultan dos veces el mismo material. No cambia resultados.
    */
   materialCache?: Map<string, Promise<Awaited<ReturnType<typeof materialPriceOptions>>>>;
+  /**
+   * Lecturas precargadas en lote (integración /api/integrations/prefab-models). Si un dato está en la caché se usa
+   * esa fila (misma consulta, mismo orden); si no está, se consulta la base como siempre. No cambia resultados.
+   */
+  readCache?: ApuReadCache;
 }
 
 type CompRow = {
@@ -180,9 +186,18 @@ function normalizeType(t: string): ApuInputType | null {
 async function loadOverrides(
   projectId: number | null,
   budgetItemId: number | null,
+  readCache?: ApuReadCache,
 ): Promise<{ available: boolean; rows: ProjectPriceOverride[] }> {
   const available = await overridesTableExists();
   if (!projectId || !available) return { available, rows: [] };
+  const preloaded = readCache?.overridesByProject?.get(projectId);
+  if (preloaded) {
+    // Mismo filtro que el WHERE original: alcance proyecto, o alcance de este ítem.
+    const rows = preloaded.filter((o) =>
+      o.budgetItemId == null || (budgetItemId ? o.budgetItemId === budgetItemId : false),
+    );
+    return { available: true, rows };
+  }
   try {
     const rows = await db
       .select()
@@ -228,8 +243,9 @@ function findOverride(
 export async function materialPriceOptions(
   materialId: number,
   city: string,
+  readCache?: ApuReadCache,
 ): Promise<{ name: string; unit: string; base: number; factorCity: string | null; options: ApuPriceOption[] } | null> {
-  const pub = await getPublicMaterialPrice(materialId, city);
+  const pub = await getPublicMaterialPrice(materialId, city, readCache);
   if (!pub) return null;
   const options: ApuPriceOption[] = [];
   for (const q of pub.quotes) {
@@ -312,7 +328,8 @@ export async function computeActivityApu(
   // Proyecto → ciudad + porcentajes
   let project: typeof projects.$inferSelect | null = null;
   if (projectId) {
-    const [p] = await db.select().from(projects).where(eq(projects.id, projectId)).limit(1);
+    const cachedProject = opts.readCache?.projects?.get(projectId);
+    const [p] = cachedProject ? [cachedProject] : await db.select().from(projects).where(eq(projects.id, projectId)).limit(1);
     if (!p) throw new Error(`Project ${projectId} not found`);
     project = p;
   }
@@ -325,7 +342,7 @@ export async function computeActivityApu(
     utility: num(project?.utilityPercentage, APU_DEFAULT_PERCENTAGES.utility),
     tax: num(project?.taxPercentage, APU_DEFAULT_PERCENTAGES.tax),
   };
-  const cf = await getCityFactors(city);
+  const cf = await getCityFactors(city, opts.readCache);
   if (!cf.factorCity) warnings.push(`Ciudad "${city}" sin fila en city_price_factors: factores = 1`);
 
   // Actividad + composiciones (SELECT * → incluye waste_pct/source_ref si existen)
@@ -335,37 +352,51 @@ export async function computeActivityApu(
   let comps: CompRow[];
   if (isCustomActivity) {
     const realId = activityId - 10000;
-    const [ua] = await db.select().from(userActivities).where(eq(userActivities.id, realId)).limit(1);
+    const cachedUa = opts.readCache?.userActivities?.get(realId);
+    const [ua] = cachedUa ? [cachedUa] : await db.select().from(userActivities).where(eq(userActivities.id, realId)).limit(1);
     if (!ua) throw new Error(`User Activity ${realId} not found`);
     activityName = ua.customActivityName;
     activityUnit = ua.unit;
-    comps = rowsOf(
+    const cachedUc = opts.readCache?.userCompositions?.get(realId);
+    comps = (cachedUc ?? rowsOf(
       await db.execute(sql`SELECT * FROM user_activity_compositions WHERE user_activity_id = ${realId} ORDER BY id`),
-    ) as CompRow[];
+    )) as CompRow[];
   } else {
-    const [a] = await db.select().from(activities).where(eq(activities.id, activityId)).limit(1);
+    const cachedA = opts.readCache?.activities?.get(activityId);
+    const [a] = cachedA ? [cachedA] : await db.select().from(activities).where(eq(activities.id, activityId)).limit(1);
     if (!a) throw new Error(`Activity ${activityId} not found`);
     activityName = a.name;
     activityUnit = a.unit;
-    comps = rowsOf(
+    const cachedC = opts.readCache?.compositions?.get(activityId);
+    comps = (cachedC ?? rowsOf(
       await db.execute(sql`SELECT * FROM activity_compositions WHERE activity_id = ${activityId} ORDER BY id`),
-    ) as CompRow[];
+    )) as CompRow[];
   }
   const optionalCols = await getOptionalColumns();
   const wasteColumnAvailable = optionalCols.has("activity_compositions.waste_pct");
 
-  const { available: overridesAvailable, rows: overrides } = await loadOverrides(projectId ?? null, budgetItemId ?? null);
+  const { available: overridesAvailable, rows: overrides } = await loadOverrides(projectId ?? null, budgetItemId ?? null, opts.readCache);
 
   // Catálogos
   const laborIds = Array.from(new Set(comps.map((c) => c.labor_id).filter((x): x is number => x != null)));
   const toolIds = Array.from(new Set(comps.map((c) => c.tool_id).filter((x): x is number => x != null)));
+  const cachedLabor = opts.readCache?.labor;
+  const cachedTools = opts.readCache?.tools;
   const laborMap = new Map(
-    (laborIds.length ? await db.select().from(laborCategories).where(inArray(laborCategories.id, laborIds)) : []).map(
-      (l) => [l.id, l] as const,
-    ),
+    (laborIds.length
+      ? cachedLabor
+        ? laborIds.map((id) => cachedLabor.get(id)).filter((l): l is NonNullable<typeof l> => l != null)
+        : await db.select().from(laborCategories).where(inArray(laborCategories.id, laborIds))
+      : []
+    ).map((l) => [l.id, l] as const),
   );
   const toolMap = new Map(
-    (toolIds.length ? await db.select().from(tools).where(inArray(tools.id, toolIds)) : []).map((t) => [t.id, t] as const),
+    (toolIds.length
+      ? cachedTools
+        ? toolIds.map((id) => cachedTools.get(id)).filter((t): t is NonNullable<typeof t> => t != null)
+        : await db.select().from(tools).where(inArray(tools.id, toolIds))
+      : []
+    ).map((t) => [t.id, t] as const),
   );
   const matCache = new Map<number, Awaited<ReturnType<typeof materialPriceOptions>>>();
 
@@ -397,7 +428,7 @@ export async function computeActivityApu(
         const key = `${inputId}|${city}`;
         let pr = shared?.get(key);
         if (!pr) {
-          pr = materialPriceOptions(inputId, city);
+          pr = materialPriceOptions(inputId, city, opts.readCache);
           if (shared) {
             shared.set(key, pr);
             pr.catch(() => shared.delete(key));
