@@ -28,6 +28,7 @@ import {
   type SteelKgRef,
 } from "../shared/steel-kg";
 import { getSteelKgRefForMaterial } from "./steel-kg-ref";
+import type { ApuReadCache } from "./apu-read-cache";
 
 function num(v: unknown, fallback = 0): number {
   if (v == null) return fallback;
@@ -117,7 +118,7 @@ export function citiesMatch(a?: string | null, b?: string | null): boolean {
   return cityKeys(b).some((k) => A.has(k));
 }
 
-async function lookupMaterialsFactor(ciudad: string | null | undefined): Promise<{
+async function lookupMaterialsFactor(ciudad: string | null | undefined, cache?: ApuReadCache): Promise<{
   cityFactor: number;
   factorCity: string | null;
   materialsFactor: number;
@@ -125,7 +126,7 @@ async function lookupMaterialsFactor(ciudad: string | null | undefined): Promise
   if (!ciudad) {
     return { cityFactor: 1, factorCity: null, materialsFactor: 1 };
   }
-  const rows = await db
+  const rows = cache?.cityFactors ?? await db
     .select()
     .from(cityPriceFactors)
     .where(eq(cityPriceFactors.isActive, true));
@@ -148,7 +149,7 @@ async function lookupMaterialsFactor(ciudad: string | null | undefined): Promise
  * city_price_factors, con los mismos alias que getPublicMaterialPrice.
  * Sin ciudad o sin fila → 1 (Base MICAA está anclada a SCZ).
  */
-export async function getCityFactors(ciudad: string | null | undefined): Promise<{
+export async function getCityFactors(ciudad: string | null | undefined, cache?: ApuReadCache): Promise<{
   factorCity: string | null;
   materialsFactor: number;
   laborFactor: number;
@@ -158,7 +159,7 @@ export async function getCityFactors(ciudad: string | null | undefined): Promise
 }> {
   const none = { factorCity: null, materialsFactor: 1, laborFactor: 1, equipmentFactor: 1, transportFactor: 1 };
   if (!ciudad) return none;
-  const rows = await db
+  const rows = cache?.cityFactors ?? await db
     .select()
     .from(cityPriceFactors)
     .where(eq(cityPriceFactors.isActive, true));
@@ -178,9 +179,17 @@ export async function getCityFactors(ciudad: string | null | undefined): Promise
   };
 }
 
-async function activeAdSupplierIds(supplierIds: number[]): Promise<Set<number>> {
+async function activeAdSupplierIds(supplierIds: number[], cache?: ApuReadCache): Promise<Set<number>> {
   const out = new Set<number>();
   if (supplierIds.length === 0) return out;
+  if (cache?.activeAds) {
+    // La precarga ya filtró is_active y vigencia (start/end) con el mismo criterio.
+    const ids = new Set(supplierIds);
+    for (const ad of cache.activeAds) {
+      if (ad.supplierId != null && ids.has(ad.supplierId)) out.add(ad.supplierId);
+    }
+    return out;
+  }
   const now = new Date();
   const ads = await db
     .select({
@@ -270,8 +279,12 @@ function applyCityAndMarketPolicy(
 export async function getPublicMaterialPrice(
   materialId: number,
   ciudad?: string | null,
+  cache?: ApuReadCache,
 ) {
-  const rows = await db
+  const cachedMaterial = cache?.materials?.get(materialId);
+  const rows = cachedMaterial
+    ? (cachedMaterial.row ? [cachedMaterial.row] : [])
+    : await db
     .select({
       material: materials,
       category: materialCategories,
@@ -327,6 +340,7 @@ export async function getPublicMaterialPrice(
 
   const { cityFactor, factorCity, materialsFactor } = await lookupMaterialsFactor(
     ciudad,
+    cache,
   );
 
   // Live steel Bs/kg: weight × family+city median (≤60d quotes), fallback SCZ.
@@ -380,7 +394,7 @@ export async function getPublicMaterialPrice(
   ];
 
   // Public person / WA / market quotes
-  const personRows = await db
+  const personRows = cachedMaterial ? cachedMaterial.personRows : await db
     .select({
       ump: userMaterialPrices,
       user: users,
@@ -438,7 +452,7 @@ export async function getPublicMaterialPrice(
   }
 
   // Supplier quotes
-  const supplierRows = await db
+  const supplierRows = cachedMaterial ? cachedMaterial.supplierRows : await db
     .select({
       msp: materialSupplierPrices,
       supplier: supplierCompanies,
@@ -460,7 +474,7 @@ export async function getPublicMaterialPrice(
   const supplierIds = [
     ...new Set(supplierRows.map((r) => r.supplier.id)),
   ];
-  const adActiveIds = await activeAdSupplierIds(supplierIds);
+  const adActiveIds = await activeAdSupplierIds(supplierIds, cache);
 
   for (const row of supplierRows) {
     const price = num(row.msp.price);

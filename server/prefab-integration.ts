@@ -9,6 +9,7 @@ import type { Express, Request, Response } from "express";
 import { sql } from "drizzle-orm";
 import { db } from "./db";
 import { computeActivityApu, type ComputeApuOptions } from "./apu-live";
+import { preloadPrefabBudgets, type PrefabPreload } from "./prefab-preload";
 import {
   buildSpecifications, extractToken, parseLevelBudgets, parseSpecMap, round2, summarizeByPhase, tokenMatches,
   DEFAULT_SPEC_MAP, type PrefabLevel, type PrefabLine,
@@ -45,8 +46,10 @@ export async function computePrefabBudget(
   moduleAreaM2: number,
   specMap = DEFAULT_SPEC_MAP,
   materialCache?: ComputeApuOptions["materialCache"],
+  /** Datos precargados en lote (preloadPrefabBudgets). Sin esto se consulta la base como antes. */
+  preload?: PrefabPreload,
 ) {
-  const head = rowsOf(await db.execute(sql`
+  const head = preload ? preload.heads.get(budgetId) : rowsOf(await db.execute(sql`
     SELECT b.id, b.project_id, b.total, b.transport_cost, b.status, b.updated_at, p.name AS project_name, p.city
       FROM budgets b
       JOIN projects p ON p.id = b.project_id
@@ -54,7 +57,7 @@ export async function computePrefabBudget(
      WHERE b.id = ${budgetId} AND u.username = ${ownerUsername}
      LIMIT 1`))[0];
   if (!head) return null;
-  const items = rowsOf(await db.execute(sql`
+  const items = preload ? (preload.itemsByBudget.get(budgetId) ?? []) : rowsOf(await db.execute(sql`
     SELECT bi.id, bi.activity_id, bi.quantity, bi.unit_price, a.name, a.unit, cp.name AS phase_name
       FROM budget_items bi
       JOIN activities a ON a.id = bi.activity_id
@@ -68,7 +71,7 @@ export async function computePrefabBudget(
     const quantity = num(it.quantity);
     let unitPrice = num(it.unit_price);
     try {
-      const apu = await computeActivityApu(Number(it.activity_id), projectId, Number(it.id), { includeOptions: false, materialCache });
+      const apu = await computeActivityApu(Number(it.activity_id), projectId, Number(it.id), { includeOptions: false, materialCache, readCache: preload?.cache });
       if (apu.rows.length > 0 && apu.totalUnitPrice > 0) unitPrice = round2(apu.totalUnitPrice);
       else warnings.push(`Ítem ${it.id} (${it.name}): sin insumos, se usó el precio guardado`);
     } catch (e: any) {
@@ -125,10 +128,14 @@ export function registerPrefabIntegrationRoutes(app: Express) {
       for (const id of extra.slice(0, 40)) if (!byBudget.has(id)) byBudget.set(id, null);
       const specMap = await loadSpecMap();
       const materialCache: NonNullable<ComputeApuOptions["materialCache"]> = new Map();
+      // Carga en lote: pocas consultas para todos los presupuestos en vez de ~10 por ítem.
+      // ?budgetIds=... solo AGREGA presupuestos; 72/73/74 (o PREFAB_LEVEL_BUDGETS) siguen incluidos, como espera
+      // BuildYourCube5 (micaa-sync pide solo los extras y catalog-lines busca sus ids en `models`).
+      const preload = await preloadPrefabBudgets(Array.from(byBudget.keys()), owner);
       const models: any[] = [];
       const missing: number[] = [];
       for (const [budgetId, level] of Array.from(byBudget.entries())) {
-        const m = await computePrefabBudget(budgetId, owner, level, area, specMap, materialCache);
+        const m = await computePrefabBudget(budgetId, owner, level, area, specMap, materialCache, preload);
         if (m) models.push(m); else missing.push(budgetId);
       }
       res.set("Cache-Control", "no-store");
