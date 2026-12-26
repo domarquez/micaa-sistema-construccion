@@ -18,6 +18,7 @@ import { registerCompanyClaimAdminRoutes } from './company-claim-wa';
 import { registerCompanyLogoRoutes } from './company-logo';
 import { registerSuggestedSuppliersRoutes } from './suggested-suppliers';
 import { registerApuRoutes } from './apu-routes';
+import { registerPrefabIntegrationRoutes } from './prefab-integration';
 import { registerProjectTemplateRoutes } from './project-templates';
 import { registerTransportRoutes, afterProjectSaved, stripTransportFields } from './transport';
 import { computeActivityApu, saveBudgetItemPrice, clearBudgetItemSnapshot, recomputeBudgetTotal, liveUnitPricesForActivities, applyLiveUnitPrices } from './apu-live';
@@ -3250,6 +3251,8 @@ export async function registerRoutes(app: any) {
 
   // APU en vivo + overrides de precio por proyecto / ítem (server/apu-routes.ts)
   registerApuRoutes(app, requireAuth as any);
+  // Integración solo lectura con la página de casas prefabricadas (token PREFAB_INTEGRATION_TOKEN)
+  registerPrefabIntegrationRoutes(app);
   registerProjectTemplateRoutes(app, requireAuth as any);
   // Transporte y movilización por distancia (server/transport.ts)
   registerTransportRoutes(app, requireAuth as any);
